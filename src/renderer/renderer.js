@@ -4,7 +4,7 @@
 // State
 // ======================================================================
 let data = { students: [], settings: {} };
-let reportsCache = {};          // student id -> [{path, mtime}]
+let reportsCache = {};          // "studentId|columnId" -> [{path, mtime}] (Folder columns)
 let searchTerm = '';
 let editingCount = null;        // "studentId|columnId" of the counter being edited
 let pendingCount = 0;
@@ -36,9 +36,10 @@ const COLUMN_TYPES = {
   listfile: { label: 'List and file', desc: 'Documents plus formatted notes' },
   counter:  { label: 'Counter',       desc: 'A number with − / + (like Lesson count)', width: 68 },
   level:    { label: 'Level menu',    desc: 'A1–C2 menu', width: 48, builtin: true },
-  reports:  { label: 'Reports',       desc: 'Files from the student’s reports folder + notes', width: 82, builtin: true }
+  // (stored as "reports" so existing columns keep working; shown as "Folder")
+  reports:  { label: 'Folder',        desc: 'All files from a folder chosen for each student (Edit → Browse…), plus notes', width: 82 }
 };
-const NEW_COLUMN_TYPES = ['list', 'file', 'listfile', 'counter'];
+const NEW_COLUMN_TYPES = ['list', 'file', 'listfile', 'counter', 'reports'];
 
 const DEFAULT_COLUMNS = [
   { id: 'level', label: 'Level', type: 'level', textKey: 'level' },
@@ -58,7 +59,7 @@ const DEFAULT_COLUMNS = [
 function makeColumn(label, type) {
   const id = 'c' + uid();
   const col = { id, label, type };
-  if (type === 'list' || type === 'listfile') col.textKey = `f_${id}_text`;
+  if (type === 'list' || type === 'listfile' || type === 'reports') col.textKey = `f_${id}_text`;
   if (type === 'file' || type === 'listfile') col.filesKey = `f_${id}_files`;
   if (type === 'counter') col.countKey = `f_${id}_count`;
   return col;
@@ -165,6 +166,13 @@ function migrate(s) {
   if (typeof s.reportsText !== 'string') s.reportsText = '';
   if (typeof s.conversation !== 'string') s.conversation = '';
   if (typeof s.homework !== 'string') s.homework = '';
+  // Folder columns: one folder per column (older versions had one "reportsFolder")
+  if (!s.folders || typeof s.folders !== 'object') s.folders = {};
+  if (s.reportsFolder) {
+    if (!s.folders.reports) s.folders.reports = s.reportsFolder;
+    delete s.reportsFolder;
+    migrated = true;
+  }
   // Older versions stored plain text; convert once to formatted text (HTML)
   if (!s.rich) {
     for (const k of RICH_KEYS) s[k] = plainToHtml(s[k] || '');
@@ -386,13 +394,13 @@ function renderCountCell(s, col) {
 // Cell for file columns and Reports: a file-count chip and (if the column
 // has notes) the first lines of the text; click opens files + notes below.
 function renderFileCell(s, col) {
-  const isReports = col.type === 'reports';
-  const count = isReports ? (reportsCache[s.id] || []).length : (s[col.filesKey] || []).length;
+  const isReports = col.type === 'reports'; // a Folder column
+  const count = isReports ? (reportsCache[`${s.id}|${col.id}`] || []).length : (s[col.filesKey] || []).length;
   const val = col.textKey ? (s[col.textKey] || '') : '';
-  const label = isReports ? (count === 1 ? 'report' : 'reports') : (count === 1 ? 'file' : 'files');
+  const label = count === 1 ? 'file' : 'files';
   const td = el('td', { class: 'file-cell', 'data-col': col.id });
   td.append(el('div', { class: 'text-cell', title: `${count} ${label}` + (val ? ' · ' + htmlToText(val) : '') },
-    el('div', { class: 'doc-chip' + (count ? ' has' : '') }, `${isReports ? '📊' : '📎'} ${count}`),
+    el('div', { class: 'doc-chip' + (count ? ' has' : '') }, `${isReports ? '📁' : '📎'} ${count}`),
     val ? richNode(val, 'clamp clamp-2') : null));
   td.addEventListener('click', () => toggleDropdown(td, () =>
     isReports ? openReportsDropdown(s, col, td) : openDocsDropdown(s, col, td)));
@@ -965,12 +973,14 @@ function openNameDropdown(s, td) {
   // counters and level menus from the current columns
   for (const c of visibleColumns()) {
     if (c.type === 'counter') grid.append(el('div', { class: 'label' }, c.label), el('div', { class: 'value' }, s[c.countKey] || 0));
-    if (c.type === 'level') grid.append(el('div', { class: 'label' }, c.label), el('div', { class: 'value' }, s[c.textKey] || '—'));
+    if (c.type === 'level') grid.append(el('div', { class: 'label' }, c.label), el('div', { class: 'value' }, plainLevel(s[c.textKey]) || '—'));
+    if (c.type === 'reports') {
+      const f = studentFolder(s, c);
+      grid.append(el('div', { class: 'label' }, `${c.label} folder`), el('div', { class: 'value' },
+        f ? el('a', { onclick: () => window.api.openFile(f), title: 'Open folder' }, f)
+          : el('span', { class: 'muted' }, '— (set it with Edit)')));
+    }
   }
-  grid.append(el('div', { class: 'label' }, 'Reports folder'), el('div', { class: 'value' },
-    s.reportsFolder
-      ? el('a', { onclick: () => window.api.openFile(s.reportsFolder), title: 'Open folder' }, s.reportsFolder)
-      : el('span', { class: 'muted' }, '— (set it with Edit)')));
   for (const f of PERSONAL_FIELDS) {
     const v = p[f.key];
     let valueNode;
@@ -1043,22 +1053,28 @@ function buildStudentForm(s, isNew, { onSave, onCancel, onDelete }) {
   const nameInput = el('input', { type: 'text', value: s.name, placeholder: 'Full name' });
   const picker = colorPicker(s.color);
 
-  // This student's own reports folder
-  let reportsFolder = s.reportsFolder || '';
-  const folderInput = el('input', { type: 'text', value: reportsFolder, placeholder: 'No folder selected', readonly: true, title: reportsFolder });
-  const folderRow = el('div', { class: 'row' }, folderInput,
-    el('button', {
-      class: 'btn small', onclick: async () => {
-        const f = await window.api.pickAnyFolder(`Reports folder for ${nameInput.value.trim() || 'this student'}`);
-        if (f) { reportsFolder = f; folderInput.value = f; folderInput.title = f; }
-      }
-    }, 'Browse…'),
-    el('button', { class: 'icon-btn', title: 'Clear folder', onclick: () => { reportsFolder = ''; folderInput.value = ''; folderInput.title = ''; } }, '✕'));
+  // One "<column> folder" row (Browse…) for every Folder column in the table
+  const folders = { ...(s.folders || {}) };
+  const folderRows = folderColumns().filter(c => !c.hidden).flatMap(c => {
+    const input = el('input', { type: 'text', value: folders[c.id] || '', placeholder: 'No folder selected', readonly: true, title: folders[c.id] || '' });
+    const set = v => { folders[c.id] = v; input.value = v; input.title = v; };
+    return [
+      el('label', { title: `Folder for the “${c.label}” column` }, `${c.label} folder`),
+      el('div', { class: 'row' }, input,
+        el('button', {
+          class: 'btn small', onclick: async () => {
+            const f = await window.api.pickAnyFolder(`${c.label} folder for ${nameInput.value.trim() || 'this student'}`);
+            if (f) set(f);
+          }
+        }, 'Browse…'),
+        el('button', { class: 'icon-btn', title: 'Clear folder', onclick: () => set('') }, '✕'))
+    ];
+  });
 
   const body = el('div', { class: 'form-grid' },
     el('label', {}, 'Name *'), nameInput,
     el('label', {}, 'Row color'), picker.node,
-    el('label', {}, 'Reports folder'), folderRow
+    ...folderRows
   );
   for (const f of PERSONAL_FIELDS) {
     if (f.type === 'textarea') {
@@ -1080,7 +1096,7 @@ function buildStudentForm(s, isNew, { onSave, onCancel, onDelete }) {
     if (dupe) { toast('A student with this name already exists'); nameInput.focus(); return; }
     s.name = name;
     s.color = picker.get();
-    s.reportsFolder = reportsFolder;
+    s.folders = Object.fromEntries(Object.entries(folders).filter(([, v]) => v));
     s.personal = {};
     for (const f of PERSONAL_FIELDS) {
       const v = inputs[f.key].value.trim();
@@ -1191,42 +1207,48 @@ async function openFile(p) {
   if (err) toast(err);
 }
 
-// ---------- Reports: files found in the reports folder + text ----------
-// Each student has their own reports folder (set in the student's Edit form);
-// every file in it is listed. Students without one fall back to the shared
+// ---------- Folder columns: files found in a folder + text ----------
+// Every column of type "Folder" has its own folder per student, chosen in the
+// student's details (Edit → "<column> folder" › Browse…); every file in it is
+// listed. Only the original "Reports" column can fall back to the shared
 // folder + file name pattern from Settings.
-function reportsSource(s) {
-  if (s.reportsFolder) return { folder: s.reportsFolder, own: true };
-  if (data.settings.reportsFolder) return { folder: data.settings.reportsFolder, own: false };
+const folderColumns = () => data.settings.columns.filter(c => c.type === 'reports');
+const studentFolder = (s, col) => (s.folders && s.folders[col.id]) || '';
+
+function folderSource(s, col) {
+  const own = studentFolder(s, col);
+  if (own) return { folder: own, own: true };
+  if (col.id === 'reports' && data.settings.reportsFolder) return { folder: data.settings.reportsFolder, own: false };
   return null;
 }
 
-async function scanStudentReports(s) {
-  const src = reportsSource(s);
+async function scanFolder(s, col) {
+  const src = folderSource(s, col);
   let reps = [];
   if (src && src.own) reps = (await window.api.listReportsFolder(src.folder)).files;
   else if (src) {
     const res = await window.api.scanReports({ folder: src.folder, pattern: data.settings.reportsPattern, names: [s.name] });
     reps = res[s.name] || [];
   }
-  reportsCache[s.id] = reps;
+  reportsCache[`${s.id}|${col.id}`] = reps;
   return reps;
 }
 
 async function scanAllReports() {
   reportsCache = {};
-  await Promise.all(data.students.map(scanStudentReports));
+  const cols = folderColumns();
+  await Promise.all(data.students.flatMap(s => cols.map(c => scanFolder(s, c))));
 }
 
 async function openReportsDropdown(s, col, td) {
-  const src = reportsSource(s);
+  const src = folderSource(s, col);
   const reportsFolder = src && src.folder;
   const reportsPattern = data.settings.reportsPattern;
   const note = noteEditor(s, col.textKey);
-  const reps = await scanStudentReports(s);
+  const reps = await scanFolder(s, col);
 
   const files = !reportsFolder
-    ? el('div', { class: 'pop-empty' }, 'No reports folder for this student yet. ',
+    ? el('div', { class: 'pop-empty' }, `No “${col.label}” folder for this student yet. `,
         DETACHED ? '(Set it in the student’s details in the main window.)'
           : el('a', { href: '#', onclick: e => { e.preventDefault(); closePopover(true); openNameEdit(s, rowOf(s).querySelector('td.col-name')); } }, 'Choose it in the student’s details'))
     : reps.length
@@ -1532,12 +1554,13 @@ async function openSettings() {
         }, 'Reset colors & font'))
       ),
 
-      el('div', { class: 'section-title' }, 'Reports'),
+      el('div', { class: 'section-title' }, 'Folder columns'),
       el('div', { class: 'form-grid' },
         el('span'),
         el('div', { class: 'hint', style: { gridColumn: 'auto', marginTop: 0 } },
-          'Each student has their own reports folder: click the student’s name → Edit → Reports folder › Browse… ' +
-          'The shared folder below is optional and only used for students without their own folder.'),
+          'Every column of type “Folder” has its own folder for each student: click the student’s name → Edit → ' +
+          '“<column> folder” › Browse… The shared folder below is optional and only used by the “Reports” column, ' +
+          'for students without their own folder.'),
         el('label', {}, 'Shared folder'),
         el('div', { class: 'row' }, folderInput,
           el('button', {
@@ -1813,7 +1836,7 @@ window.addEventListener('focus', () => {
   if (openBackupBox && openBackupBox.isConnected && !$('#modalBackdrop').classList.contains('hidden')) renderBackupSection(openBackupBox);
 });
 window.addEventListener('focus', async () => {
-  if (DETACHED || Date.now() - focusScan < 5000 || !data.settings.reportsFolder) return;
+  if (DETACHED || Date.now() - focusScan < 5000 || !folderColumns().length) return;
   focusScan = Date.now();
   await scanAllReports();
   if (!editingCount && $('#popover').classList.contains('hidden') && $('#modalBackdrop').classList.contains('hidden')) render();
