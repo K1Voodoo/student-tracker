@@ -262,24 +262,39 @@ function render() {
   renderHeader();
   const body = $('#gridBody');
   body.innerHTML = '';
-  const list = data.students
+  // the table shows either the active students or the archive
+  const archivedCount = data.students.filter(s => s.archived).length;
+  if (showArchived && !archivedCount) showArchived = false;
+  const pool = data.students.filter(s => !!s.archived === showArchived);
+  const list = pool
     .filter(matchesSearch)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 
   for (const s of list) body.append(renderRow(s));
 
   const empty = $('#emptyState');
-  if (data.students.length === 0) {
-    empty.textContent = 'No students yet. Click “+ Add student” to get started.';
+  if (pool.length === 0) {
+    empty.textContent = showArchived ? 'No archived students.'
+      : archivedCount ? 'No active students. Archived students are under 📦 Archive.'
+      : 'No students yet. Click “+ Add student” to get started.';
     empty.classList.remove('hidden');
   } else if (list.length === 0) {
     empty.textContent = 'No students match your search.';
     empty.classList.remove('hidden');
   } else empty.classList.add('hidden');
 
+  document.body.classList.toggle('show-archived', showArchived);
+  const ab = $('#archiveBtn');
+  ab.textContent = showArchived ? '← Active students' : `📦 Archive (${archivedCount})`;
+  ab.title = showArchived ? 'Back to the active students' : 'Show archived students';
+  ab.classList.toggle('primary', showArchived);
+  ab.classList.toggle('hidden', !archivedCount && !showArchived);
+
+  const what = showArchived ? 'archived student' : 'student';
   $('#studentCount').textContent =
-    `${list.length === data.students.length ? '' : list.length + ' of '}${data.students.length} student${data.students.length === 1 ? '' : 's'}`;
+    `${list.length === pool.length ? '' : list.length + ' of '}${pool.length} ${what}${pool.length === 1 ? '' : 's'}`;
 }
+let showArchived = false;
 
 function rowOf(s) { return document.querySelector(`tr[data-id="${s.id}"]`); }
 const cellOf = (s, colId) => DETACHED ? detachedAnchor : rowOf(s) && rowOf(s).querySelector(`td[data-col="${colId}"]`);
@@ -997,6 +1012,16 @@ function openNameDropdown(s, td) {
     popHead(s.name),
     el('div', { class: 'pop-body' }, grid),
     el('div', { class: 'pop-foot' },
+      s.archived ? el('span', { class: 'muted', style: { marginRight: 'auto', fontSize: '12px', alignSelf: 'center' } },
+        `📦 Archived ${s.archivedAt ? new Date(s.archivedAt).toLocaleDateString() : ''}`) : null,
+      s.archived ? el('button', {
+        class: 'btn small', onclick: async () => {
+          closePopover(false);
+          delete s.archived; delete s.archivedAt;
+          await persist(); render();
+          toast(`${s.name} is back among the active students`);
+        }
+      }, '↩ Unarchive') : null,
       el('button', { class: 'btn primary small', onclick: () => openNameEdit(s, td) }, '✎ Edit'))
   ], { width: 440 });
 }
@@ -1019,6 +1044,14 @@ function openNameEdit(s, td) {
       await persist();
       render();
       toast(`${s.name} deleted`);
+    },
+    onArchive: async archive => {
+      closePopover(false);
+      if (archive) { s.archived = true; s.archivedAt = new Date().toISOString(); }
+      else { delete s.archived; delete s.archivedAt; }
+      await persist();
+      render();
+      toast(archive ? `${s.name} archived — find them under 📦 Archive` : `${s.name} is back among the active students`);
     }
   });
   closePopover(false);
@@ -1047,7 +1080,7 @@ function colorPicker(initial) {
 }
 
 // Shared form for "Add student" (modal) and "Edit" (dropdown)
-function buildStudentForm(s, isNew, { onSave, onCancel, onDelete }) {
+function buildStudentForm(s, isNew, { onSave, onCancel, onDelete, onArchive }) {
   const p = s.personal || {};
   const inputs = {};
   const nameInput = el('input', { type: 'text', value: s.name, placeholder: 'Full name' });
@@ -1108,11 +1141,16 @@ function buildStudentForm(s, isNew, { onSave, onCancel, onDelete }) {
 
   const foot = el('div', { class: isNew ? 'modal-foot' : 'pop-foot' });
   if (!isNew) {
-    foot.append(el('button', {
-      class: 'btn danger small', style: { marginRight: 'auto' }, onclick: () => {
-        if (confirm(`Delete ${s.name} and all of their data from the tracker?\n(Your document files on disk are NOT deleted.)`)) onDelete();
-      }
-    }, '🗑 Delete'));
+    foot.append(el('div', { style: { display: 'flex', gap: '6px', marginRight: 'auto' } },
+      el('button', {
+        class: 'btn danger small', onclick: () => {
+          if (confirm(`Delete ${s.name} and all of their data from the tracker?\n(Your document files on disk are NOT deleted.)`)) onDelete();
+        }
+      }, '🗑 Delete'),
+      // Archive keeps everything and only hides the student from the table
+      s.archived
+        ? el('button', { class: 'btn small', title: 'Move back to the active students', onclick: () => onArchive(false) }, '↩ Unarchive')
+        : el('button', { class: 'btn small', title: 'Hide from the table; everything is kept and can be restored from Archive', onclick: () => onArchive(true) }, '📦 Archive')));
   }
   const btnCls = isNew ? 'btn' : 'btn small';
   const right = el('div', { class: 'right', style: { display: 'flex', gap: '8px', marginLeft: 'auto' } },
@@ -1318,6 +1356,7 @@ function openAddStudent() {
       data.students.push(s);
       await persist();
       await scanAllReports();
+      showArchived = false; // a new student is active
       render();
       closeModal();
       toast(`${s.name} added`);
@@ -1828,6 +1867,7 @@ $('#search').addEventListener('input', e => { searchTerm = e.target.value.trim()
 $('#addStudentBtn').addEventListener('click', openAddStudent);
 $('#settingsBtn').addEventListener('click', openSettings);
 $('#editColumnsBtn').addEventListener('click', openColumnsEditor);
+$('#archiveBtn').addEventListener('click', () => { showArchived = !showArchived; render(); });
 
 // Re-scan reports whenever the window gets focus (picks up newly saved report files)
 let focusScan = 0;

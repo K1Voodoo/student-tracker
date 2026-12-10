@@ -306,6 +306,13 @@ body.detached #popover .rte { font-size: 15px; }
 .detached-bar .icon-btn { width: 34px; height: 28px; font-size: 15px; }
 .detached-bar .win-close-btn:hover { background: #e81123; color: #fff; }
 
+/* Archive view */
+.archive-note { display: none; font-size: 13px; color: var(--muted); }
+body.show-archived .archive-note { display: inline; }
+body.show-archived #addStudentBtn { display: none; }
+body.show-archived #gridBody tr { opacity: .8; }
+body.show-archived .table-wrap table { outline: 2px dashed var(--line); outline-offset: 2px; }
+
 /* Edit columns */
 .col-list { display: flex; flex-direction: column; gap: 4px; }
 .col-row {
